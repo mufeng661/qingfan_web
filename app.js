@@ -18,6 +18,22 @@
   }
   function toast(msg) { api.toast(msg); }
   function esc(v) { return h(v); }
+  // #RRGGBB → rgba(r,g,b,a)，用于把段位色作为半透明点缀叠加到主题渐变卡上
+  function hexA(hex, a) {
+    var m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ''));
+    if (!m) return 'rgba(255,255,255,' + a + ')';
+    return 'rgba(' + parseInt(m[1], 16) + ',' + parseInt(m[2], 16) + ',' + parseInt(m[3], 16) + ',' + a + ')';
+  }
+
+  // ---------- 昵称 / 个性签名（三端统一规格） ----------
+  var MAX_NICK = 12;   // 昵称上限（字符）
+  var MAX_BIO = 30;    // 个性签名上限（字符）
+  // 以下三个都按「码点」处理：emoji、生僻字都算 1 个字符，
+  // 且截断时不会把 emoji 劈成半个代理对（出现 � 乱码）。
+  function cpArr(s) { return Array.from(String(s == null ? '' : s)); }
+  function cpLen(s) { return cpArr(s).length; }
+  function cpCut(s, n) { var a = cpArr(s); return a.length <= n ? a.join('') : a.slice(0, n).join(''); }
+  function firstCp(s) { var a = cpArr(s); return a.length ? a[0] : ''; }
   function fmtClock(sec) {
     var m = Math.floor(sec / 60), s = sec % 60;
     return (m < 10 ? '0' + m : m) + ':' + (s < 10 ? '0' + s : s);
@@ -52,7 +68,7 @@
     { emoji: '🤖', title: 'AI 更懂你', desc: '根据你的专注节奏与打断原因，AI 给出可执行的建议，还能一键排待办。' },
     { emoji: '🍅', title: '待办 + 专注', desc: '把待办拆成番茄，一键开始专注；圆环倒计时、专注背景、白噪音帮你进入状态。' },
     { emoji: '🌿', title: '自习室共学', desc: '创建或加入自习室，和好友一起专注、互相监督，房间留言互相打气。' },
-    { emoji: '🌳', title: '看得见的成长', desc: '每 10 个番茄种下 1 棵树，连续打卡、徽章与森林记录你的坚持。' },
+    { emoji: '🍅', title: '看得见的成长', desc: '每 10 个番茄种植 1 棵番茄，连续打卡、徽章与番茄园记录你的坚持。' },
   ];
   var obIndex = 0;
   function screenOnboarding() {
@@ -93,7 +109,9 @@
     var pomo = done ? done.pomodoroCount : 0;
     var min = D.todayFocusMinutes();
     var streak = D.computeStreak();
-    var name = (auth.getNickname() || p.nickname || '专注的你');
+    // 以「本地档案」为准（它会被云端拉取覆盖），登录态里的昵称只作兜底：
+    // 反过来优先取 auth.getNickname() 的话，别的端改过的名字会被登录时写入的旧会话值盖住。
+    var name = (p.nickname || auth.getNickname() || '专注的你');
     var d = new Date();
     var wk = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()];
 
@@ -121,6 +139,7 @@
       '<div id="taskList"></div>';
 
     renderTasks(tasks);
+    setTimeout(maybeTodoRefresh, 300);
 
     document.getElementById('signBtn').addEventListener('click', function () {
       if (!requireLogin()) return;
@@ -661,35 +680,68 @@
   }
 
   // ================= 我的 =================
+  // 徽章区：按稀有度材质上色（青铜/白银/黄金/钻石）+ 未解锁半透明带锁角标，
+  // 点击打开 3D 奖章看进度。口径与鸿蒙端「我的徽章」、小程序端徽章墙一致。
+  function badgeSection() {
+    var list = D.badgeList();
+    var got = list.filter(function (b) { return b.unlocked; }).length;
+    return '<div class="section-title between">我的徽章<span class="badge-level" id="badgeCount">已获得 ' + got + ' / ' + list.length + '</span></div>' +
+      '<div class="badges">' + list.map(function (b, i) {
+        return '<div class="badge r-' + b.rarity + (b.unlocked ? '' : ' off') + '" data-badge="' + i + '">' +
+          '<div class="badge__icon">' + b.icon + (b.unlocked ? '' : '<span class="badge__lock">🔒</span>') + '</div>' +
+          '<div class="badge__name">' + b.name + '</div>' +
+          '<div class="badge__rar">' + b.rarityName + '</div>' +
+          '</div>';
+      }).join('') + '</div>';
+  }
+
   function screenMe() {
     var p = D.getProfile();
     var guest = !isLogged();
-    var name = (guest ? '游客' : (auth.getNickname() || p.nickname));
-    var need = D.nextLevelExp(p.level);
-    var trees = D.trees();
-    var streak = D.computeStreak();
-    var forest = Math.max(12, trees);
+    // 游客也允许改昵称/签名（与鸿蒙端一致，仅本地保存不上云）。
+    // 一律以本地档案为准：登录后 auth 里那份是「登录那一刻」的快照，
+    // 别的端改过的名字只会体现在档案里，用它兜底才不会盖住同步过来的新值。
+    var name = (p.nickname || auth.getNickname() || '游客');
+    var li = D.levelInfo(p);
+    var ts = D.tomatoStats();
 
     $view.innerHTML = '<h2 class="display" style="margin:0 0 12px">我的</h2>' +
-      '<div class="card"><div class="row">' +
-      '<div class="ic-round" style="width:54px;height:54px;font-size:20px">' + h((p.avatarSeed || name).slice(0, 1)) + '</div>' +
-      '<div class="grow"><div style="font-size:16px;font-weight:700">' + h(name) + '</div>' +
-      '<div class="muted3" style="font-size:12px">' + (guest ? '登录后可同步与解锁全部功能' : h(auth.getUser().phone)) + '</div></div>' +
-      (guest ? '<button class="btn btn--primary btn--sm" id="goLogin">登录 / 注册</button>' : '<button class="btn btn--ghost btn--sm" id="logout">退出</button>') +
+      // 等级卡片（仿小黑盒，对齐小程序端 / 鸿蒙端）
+      // 底色由当前主题 --lv-* 决定，随主题切换而变化；段位色仅作右上角点缀
+      // 点整卡进入「编辑资料」（与小程序端 / 鸿蒙端入口一致）
+      '<div class="level-card" id="lvCard" style="--lv-accent-soft:' + hexA(li.tier.color, 0.34) + '">' +
+      '<div class="level-card__head">' +
+      '<div class="level-card__ava">' + h(firstCp(p.avatarSeed || name)) +
+      '<span class="level-card__lv" style="background:' + li.tier.color + '">Lv.' + li.level + '</span></div>' +
+      '<div class="level-card__info"><div class="level-card__name">' +
+      '<span class="level-card__nick">' + h(name) + '</span></div>' +
+      '<div class="level-card__bio">' + h(p.bio || '把专注，种成一片番茄园') + '</div></div>' +
+      (guest ? '<button class="level-card__btn" id="goLogin">登录</button>' : '<button class="level-card__btn" id="logout">退出</button>') +
       '</div>' +
-      '<div class="divider"></div>' +
-      '<div class="between" style="font-size:12.5px"><span>Lv.' + p.level + ' · ' + (guest ? 0 : p.exp) + '/' + need + ' 经验</span><span class="muted3">连续 ' + streak + ' 天</span></div>' +
-      '<div class="progress" style="margin-top:6px"><div class="progress__bar" style="width:' + Math.min(100, Math.round(p.exp / need * 100)) + '%"></div></div></div>' +
+      '<div class="level-card__body">' +
+      '<div class="level-card__row"><span class="level-card__label">经验值</span>' +
+      '<span class="level-card__exp">' + (guest ? 0 : li.exp) + '<i> / ' + li.need + '</i></span></div>' +
+      '<div class="level-card__track"><div class="level-card__fill" style="width:' + li.pct + '%"></div></div>' +
+      '<div class="level-card__hint">再获得 ' + li.remain + ' 经验升级到 Lv.' + (li.level + 1) + '</div>' +
+      '</div></div>' +
 
-      '<div class="section-title">我的森林（' + trees + ' 棵）</div><div class="card"><div class="forest">' +
-      Array.from({ length: forest }).map(function (_, i) { return '<span class="' + (i < trees ? 'on' : '') + '">' + (i < trees ? '🌳' : '🌱') + '</span>'; }).join('') +
-      '</div><div class="muted3" style="font-size:11.5px;margin-top:8px">每 10 个番茄种下 1 棵树</div></div>' +
-
-      '<div class="section-title">徽章</div><div class="badges">' +
-      D.BADGE_CATALOG.map(function (b, i) {
-        var on = (b.id === 'b1' && streak >= 7) || (b.id === 'b2' && trees >= 1) || (b.id === 'b3' && D.totalFocusMinutes() >= 6000);
-        return '<div class="badge ' + (on ? '' : 'off') + '"><div class="badge__icon">' + b.icon + '</div><div style="font-size:12px;font-weight:600;margin-top:4px">' + b.name + '</div><div class="muted3" style="font-size:10.5px">' + b.desc + '</div></div>';
+      '<div class="section-title between">我的番茄园<span class="badge-level">' + ts.level + '</span></div>' +
+      '<div class="card">' +
+      '<div class="row" style="justify-content:space-between;font-size:11.5px;color:var(--ink3)">' +
+      '<span>今日 +' + D.todayPlanted() + ' · 进度 ' + D.todayProgress() + '/' + D.POMODOROS_PER_TOMATO + '</span>' +
+      '<span>已种植 ' + ts.harvested + ' · 枯萎 ' + ts.dead + '</span></div>' +
+      '<div class="progress" style="margin-top:6px"><div class="progress__bar" style="width:' + ts.pct + '%"></div></div>' +
+      '<div class="garden" id="gardenGrid">' + D.tomatoCells().map(function (c) {
+        if (c.state === 'tomato') return '<span class="garden__cell tomato">🍅</span>';
+        if (c.state === 'dead') return '<span class="garden__cell dead" data-dead="1">🥀</span>';
+        if (c.state === 'more') return '<span class="garden__cell more">+' + c.more + '</span>';
+        return '<span class="garden__cell empty">+</span>';
       }).join('') + '</div>' +
+      '<div class="muted3" style="font-size:11.5px;margin-top:8px">' + D.tomatoHint() + '</div>' +
+      (ts.dead > 0 ? '<div class="muted3" style="font-size:11px;margin-top:4px;color:var(--tomato)">可用专注番茄 ' + ts.focusAvailable + ' · 点击枯萎番茄消耗 2 个清除</div>' : '') +
+      '</div>' +
+
+      badgeSection() +
 
       '<div class="section-title">外观主题</div><div class="row" id="themeRow" style="flex-wrap:wrap">' +
       D.THEME_KEYS.map(function (k) { return '<button class="pill ' + (D.getTheme() === k ? 'is-on' : '') + '" data-th="' + k + '">' + D.THEMES[k].name + '</button>'; }).join('') + '</div>' +
@@ -697,27 +749,370 @@
       '<div class="section-title">更多</div><div class="card">' +
       row('🔄', '重看新手引导', 'replay') +
       row('🔔', '通知提醒', 'notify') +
+      row('🌿', '关于青番', 'about') +
+      row('📄', '用户协议', 'agreement-user') +
+      row('🔒', '隐私政策', 'agreement-privacy') +
+      row('✉️', '意见反馈', 'feedback') +
       '</div>';
 
-    var gl = document.getElementById('goLogin'); if (gl) gl.addEventListener('click', function () { location.href = 'login.html'; });
-    var lo = document.getElementById('logout'); if (lo) lo.addEventListener('click', function () {
-      if (!confirm('退出登录？')) return;
-      auth.clearSession(); toast('已退出'); go('me');
+    // 卡内按钮不要把点击冒泡给「编辑资料」
+    var gl = document.getElementById('goLogin'); if (gl) gl.addEventListener('click', function (e) {
+      e.stopPropagation(); location.href = 'login.html';
     });
+    var lo = document.getElementById('logout'); if (lo) lo.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (!confirm('退出登录？')) return;
+      auth.clearSession(); toast('已退出');
+      renderRoute(); // 不能再用 go('me')：hash 已是 #/me 不会重渲染
+    });
+    var lvCard = document.getElementById('lvCard');
+    if (lvCard) lvCard.addEventListener('click', function () { editProfileModal(); });
     document.getElementById('themeRow').addEventListener('click', function (e) {
-      var b = e.target.closest('[data-th]'); if (!b) return; D.setTheme(b.dataset.th); go('me');
+      var b = e.target.closest('[data-th]'); if (!b) return;
+      // 只切主题、不重渲染：setTheme 直接改 <html data-theme>，背景/卡片即时变色。
+      // 选中态必须手动同步——若在这里调 go('me')，当前 hash 已是 #/me 时不会触发
+      // hashchange、页面不重渲染，按钮高亮就会「卡」在原主题上。
+      D.setTheme(b.dataset.th); paintThemeUI();
+    });
+    var garden = document.getElementById('gardenGrid');
+    if (garden) garden.addEventListener('click', function (e) {
+      if (!e.target.closest('[data-dead]')) return;
+      if (!confirm('消耗 2 个专注番茄，清除 1 棵枯萎番茄？')) return;
+      if (D.clearDead()) { toast('已清除 1 棵枯萎番茄 🥀'); go('me'); }
+      else toast('专注番茄不足，需要 2 个');
+    });
+    document.querySelectorAll('.badges [data-badge]').forEach(function (n) {
+      n.addEventListener('click', function () { openBadgeCoin(Number(n.dataset.badge)); });
     });
     document.querySelectorAll('.card [data-more]').forEach(function (n) {
       n.addEventListener('click', function () {
-        if (n.dataset.more === 'replay') { obIndex = 0; go('onboarding'); }
-        else if (n.dataset.more === 'notify') {
+        var m = n.dataset.more;
+        if (m === 'replay') { obIndex = 0; go('onboarding'); }
+        else if (m === 'notify') {
           var on = !p.notifyEnabled; p.notifyEnabled = on; D.saveProfile(p); toast(on ? '已开启提醒' : '已关闭提醒'); go('me');
         }
+        else if (m === 'about') { go('about'); }
+        else if (m === 'agreement-user') { location.hash = '#/agreement?type=user'; }
+        else if (m === 'agreement-privacy') { location.hash = '#/agreement?type=privacy'; }
+        else if (m === 'feedback') { go('feedback'); }
       });
     });
   }
   function row(icon, label, more) {
     return '<div class="between" data-more="' + more + '" style="padding:10px 0;cursor:pointer"><span>' + icon + ' ' + label + '</span><span class="muted3">›</span></div>';
+  }
+
+  // ---------- 编辑资料（昵称 / 个性签名）----------
+  // 入口与另两端一致：点「我的」页的等级卡片。
+  // 规格：昵称必填、去首尾空格、≤ 12 字；签名可空、≤ 30 字；实时字数计数。
+  function editProfileModal() {
+    var p = D.getProfile();
+    var guest = !isLogged();
+    var oldName = guest ? (p.nickname || '游客') : (auth.getNickname() || p.nickname);
+
+    var panel = openModal(
+      '<div class="modal__title">编辑资料</div>' +
+      '<div class="editp__ava" id="epAva"></div>' +
+      '<div class="field">' +
+      '<div class="field__top"><span class="field__label">昵称</span>' +
+      '<span class="field__count" id="epNickCount"></span></div>' +
+      '<input class="input" id="epNick" type="text" autocomplete="off" placeholder="你的昵称">' +
+      '</div>' +
+      '<div class="field">' +
+      '<div class="field__top"><span class="field__label">个性签名</span>' +
+      '<span class="field__count" id="epBioCount"></span></div>' +
+      '<input class="input" id="epBio" type="text" autocomplete="off" placeholder="写一句鼓励自己的话">' +
+      '</div>' +
+      '<div class="modal__actions">' +
+      '<button class="btn" data-close>取消</button>' +
+      '<button class="btn btn--primary" id="epSave">保存</button>' +
+      '</div>'
+    );
+
+    var nickEl = panel.querySelector('#epNick');
+    var bioEl = panel.querySelector('#epBio');
+    var nickCnt = panel.querySelector('#epNickCount');
+    var bioCnt = panel.querySelector('#epBioCount');
+    var avaEl = panel.querySelector('#epAva');
+    nickEl.value = oldName;
+    bioEl.value = p.bio || '';
+
+    // 实时反馈：超限即时按码点截断、更新计数与头像预览
+    function refresh() {
+      if (cpLen(nickEl.value) > MAX_NICK) nickEl.value = cpCut(nickEl.value, MAX_NICK);
+      if (cpLen(bioEl.value) > MAX_BIO) bioEl.value = cpCut(bioEl.value, MAX_BIO);
+      var n = cpLen(nickEl.value), b = cpLen(bioEl.value);
+      nickCnt.textContent = n + ' / ' + MAX_NICK;
+      bioCnt.textContent = b + ' / ' + MAX_BIO;
+      nickCnt.classList.toggle('is-full', n >= MAX_NICK);
+      bioCnt.classList.toggle('is-full', b >= MAX_BIO);
+      avaEl.textContent = firstCp(nickEl.value.trim() || '友');
+    }
+    nickEl.addEventListener('input', refresh);
+    bioEl.addEventListener('input', refresh);
+    refresh();
+    setTimeout(function () { nickEl.focus(); nickEl.select(); }, 30);
+
+    function save() {
+      var nick = cpCut(nickEl.value.trim(), MAX_NICK);
+      var bio = cpCut(bioEl.value.trim(), MAX_BIO);
+      if (!nick) { toast('昵称不能为空'); nickEl.focus(); return; }
+
+      var np = D.getProfile();
+      // 头像：当前头像就等于旧昵称首字 → 说明没自定义过，跟着新昵称走；
+      // 否则（自定义过头像）保持不动。
+      if ((np.avatarSeed || '') === firstCp(np.nickname || '')) np.avatarSeed = firstCp(nick);
+      np.nickname = nick;
+      np.bio = bio;
+      D.saveProfile(np);                    // 本地 + 云端同步（未登录只落本地）
+      if (!guest) auth.setNickname(nick);   // 登录态里同步，否则会被登录昵称盖住
+
+      closeModal();
+      toast('资料已保存');
+      renderRoute();  // hash 已是 #/me，不会触发 hashchange，必须显式重渲染
+    }
+
+    panel.querySelector('#epSave').addEventListener('click', save);
+    panel.querySelector('[data-close]').addEventListener('click', closeModal);
+    [nickEl, bioEl].forEach(function (el) {
+      el.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); save(); }
+      });
+    });
+  }
+
+  // ===== 徽章 3D 奖章 =====
+  // 仿照鸿蒙端 CoinBadge / 小程序端徽章墙：
+  // 硬币按稀有度材质配色（未解锁灰 / 青铜 / 白银 / 黄金 / 钻石），自动左右摆动 ±30°，
+  // 也可拖动检视；下方给阶段名、进度条与「再积累多少升阶」文案。
+  function openBadgeCoin(idx) {
+    var list = D.badgeList();
+    var b = list[idx]; if (!b) return;
+    var canPreview = b.unlocked && b.level < 4;
+    var previewNext = false;
+
+    var panel = openModal(
+      '<div class="modal__title" style="text-align:center">' + h(b.name) + '</div>' +
+      '<div id="coinStage" class="coin-stage"></div>' +
+      '<canvas id="coinCanvas" width="320" height="320" style="width:232px;height:232px;display:block;margin:2px auto 0;touch-action:none;cursor:grab"></canvas>' +
+      '<div class="muted3" style="font-size:11.5px;text-align:center;margin-top:2px">徽章自动旋转 · 可左右拖动检视</div>' +
+      '<div class="coin-prog">' +
+      '<div class="coin-prog__row"><span>' + (b.unlocked ? b.rarityName : '未解锁') + '</span><span>' + h(b.progressText) + '</span></div>' +
+      '<div class="progress"><div class="progress__bar" style="width:' + b.pct + '%"></div></div>' +
+      '<div class="muted3" style="font-size:11.5px;margin-top:6px;line-height:1.6">' + h(b.desc) + '</div>' +
+      '</div>' +
+      (canPreview ? '<button class="btn" id="coinNext" style="width:100%;margin-top:12px">预览下一等级 · ' + b.nextName + '</button>' : '') +
+      '<div class="action" style="margin-top:12px"><button class="btn btn--primary" style="width:100%" id="coinKnow">知道了</button></div>'
+    );
+
+    var stage = panel.querySelector('#coinStage');
+    var nextBtn = panel.querySelector('#coinNext');
+    panel.querySelector('#coinKnow').addEventListener('click', closeModal);
+
+    var cv = panel.querySelector('#coinCanvas');
+    var ctx = cv.getContext('2d');
+    var R = 140, cx = 160, cy = 160;
+    var angle = 0, tick = 0, dragging = false, lastX = 0, shownTier = b.level;
+
+    // 阶段名胶囊
+    function paintStage() {
+      var tier = D.BADGE_TIER_COLORS[shownTier] || D.BADGE_TIER_COLORS[0];
+      stage.innerHTML = '<span class="coin-stage__pill m-' + tier.key + '">' +
+        (b.unlocked ? (previewNext ? '下一等级 · ' + b.nextName : '已获得 · ' + tier.name) : '未解锁') + '</span>';
+    }
+
+    function ell(c, ecx, ecy, rx, ry) {
+      c.beginPath();
+      if (c.ellipse) { c.ellipse(ecx, ecy, rx, ry, 0, 0, Math.PI * 2); }
+      else { c.save(); c.translate(ecx, ecy); c.scale(rx, ry); c.arc(0, 0, 1, 0, Math.PI * 2); c.restore(); }
+      c.closePath();
+    }
+
+    function draw() {
+      var rad = angle * Math.PI / 180, c = Math.cos(rad);
+      var faceRx = Math.max(1, R * Math.abs(c));
+      var thickness = R * 0.3;
+      var off = thickness * (0.25 + 0.75 * Math.abs(Math.sin(rad)));
+      var nearX = cx - off / 2, i, k, x, shade;
+      var pal = D.BADGE_TIER_COLORS[shownTier] || D.BADGE_TIER_COLORS[0];
+      var side = pal.side;
+      ctx.clearRect(0, 0, 320, 320);
+      // 侧面厚度带：用材质暗色做明暗渐变，越靠后越暗
+      for (i = 14; i >= 1; i--) {
+        k = i / 14; x = nearX + off * k; shade = 0.72 + 0.28 * (1 - k);
+        ell(ctx, x, cy, faceRx, R);
+        ctx.fillStyle = 'rgb(' + Math.round(side[0] * shade) + ',' + Math.round(side[1] * shade) + ',' + Math.round(side[2] * shade) + ')';
+        ctx.fill();
+      }
+      // 正面
+      ell(ctx, nearX, cy, faceRx, R);
+      var hx = nearX - faceRx * 0.4, hy = cy - R * 0.45;
+      var fg = ctx.createRadialGradient(hx, hy, faceRx * 0.05, nearX, cy, Math.max(faceRx, R));
+      fg.addColorStop(0, '#ffffff');
+      fg.addColorStop(0.38, pal.face);
+      fg.addColorStop(0.82, pal.face2);
+      fg.addColorStop(1, pal.side ? 'rgb(' + Math.round(side[0] * 0.75) + ',' + Math.round(side[1] * 0.75) + ',' + Math.round(side[2] * 0.75) + ')' : pal.face2);
+      ctx.fillStyle = fg; ctx.fill();
+      ctx.lineWidth = Math.max(1.5, R * 0.05); ctx.strokeStyle = pal.face2; ctx.stroke();
+      // 币面刻纹 + 内圈（正对时能看到，侧转时随透视压缩）
+      ell(ctx, nearX, cy, faceRx * 0.9, R * 0.9);
+      ctx.lineWidth = 1.2; ctx.globalAlpha = 0.5; ctx.strokeStyle = pal.glyph; ctx.stroke(); ctx.globalAlpha = 1;
+      // 图标：只被币面椭圆裁剪，不做横向压缩，转近侧面也不会缩没
+      ctx.save();
+      ell(ctx, nearX, cy, faceRx * 0.86, R * 0.86); ctx.clip();
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = 'bold ' + Math.round(R * 0.72) + 'px sans-serif';
+      ctx.fillText(b.icon || '★', nearX, cy);
+      ctx.restore();
+      // 左上高光
+      ctx.save();
+      ell(ctx, nearX - faceRx * 0.38, cy - R * 0.42, faceRx * 0.3, R * 0.12);
+      ctx.fillStyle = 'rgba(255,255,255,0.42)'; ctx.fill();
+      ctx.restore();
+    }
+
+    paintStage();
+    // 自动摆动：angle = 30°·sin(t)，周期约 3.5s；拖动时暂停。
+    // 用定时器而不是 rAF：后台标签页/无头环境下 rAF 会被挂起，定时器更稳。
+    // 弹窗一关（canvas 脱离文档）就自动清掉，不留循环。
+    var timer = setInterval(function () {
+      if (!cv.isConnected) { clearInterval(timer); return; }
+      if (dragging) return;
+      tick += 0.06; angle = 30 * Math.sin(tick); draw();
+    }, 33);
+
+    cv.addEventListener('pointerdown', function (e) { dragging = true; lastX = e.clientX; cv.style.cursor = 'grabbing'; });
+    cv.addEventListener('pointermove', function (e) {
+      if (!dragging) return;
+      angle = Math.max(-30, Math.min(30, angle + (e.clientX - lastX) * 0.8));
+      lastX = e.clientX; draw();
+    });
+    function up() {
+      window.removeEventListener('pointerup', up);
+      if (!dragging) return;
+      dragging = false; cv.style.cursor = 'grab';
+    }
+    cv.addEventListener('pointerup', up);
+    cv.addEventListener('pointercancel', up);
+    window.addEventListener('pointerup', up);
+
+    if (nextBtn) nextBtn.addEventListener('click', function () {
+      previewNext = !previewNext;
+      shownTier = previewNext ? b.level + 1 : b.level;
+      nextBtn.textContent = previewNext ? '返回当前等级' : '预览下一等级 · ' + b.nextName;
+      paintStage();
+      draw();
+    });
+  }
+
+  // ===== 关于 / 协议 / 隐私 / 反馈 =====
+  function screenAbout() {
+    $view.innerHTML =
+      '<div class="center" style="padding:28px 0 8px"><div style="font-size:54px">🍅</div>' +
+      '<h2 class="display" style="margin:10px 0 4px">青番</h2>' +
+      '<div class="muted3" style="font-size:12px">v1.0.0 · AI 番茄钟智能助手</div></div>' +
+      '<div class="card"><div class="about-text">把专注，种成一片番茄园。\n一款会陪你成长的专注工具。</div></div>' +
+      '<div class="section-title">功能</div><div class="card">' +
+      row('✅', '今日待办 + 专注计时', 'noop') +
+      row('🤖', 'AI 智能助手', 'noop') +
+      row('🏫', '自习室共学', 'noop') +
+      row('🍅', '番茄园与徽章', 'noop') +
+      '</div>' +
+      '<div class="section-title">条款</div><div class="card">' +
+      row('📄', '用户协议', 'agreement-user') +
+      row('🔒', '隐私政策', 'agreement-privacy') +
+      '</div>' +
+      '<div class="muted3 center" style="font-size:11px;margin-top:16px">© 2026 青番团队</div>';
+    document.querySelectorAll('#view [data-more]').forEach(function (n) {
+      n.addEventListener('click', function () {
+        var m = n.dataset.more;
+        if (m === 'agreement-user') location.hash = '#/agreement?type=user';
+        else if (m === 'agreement-privacy') location.hash = '#/agreement?type=privacy';
+      });
+    });
+  }
+
+  function screenAgreement() {
+    var type = /type=privacy/.test(location.hash) ? 'privacy' : 'user';
+    var title = type === 'privacy' ? '隐私政策' : '用户协议';
+    var body = type === 'privacy'
+      ? '我们非常重视你的隐私。\n1. 账号数据（待办、专注记录、统计、资料）在你登录后按手机号加密存储在云端，用于三端同步。\n2. 未登录时数据仅保存在本机，不会上传。\n3. 我们不会将你的个人数据出售或提供给第三方，除法律法规要求外不对外披露。\n4. 你可以随时退出登录或联系客服删除账号数据。'
+      : '欢迎使用青番（AI 番茄钟）。\n1. 本应用帮助你规划待办、进行番茄专注、记录成长数据。\n2. 请勿利用本应用从事任何违法违规活动。\n3. AI 生成内容仅供参考，请自行判断并承担使用后果。\n4. 我们会持续优化服务，保留对功能与条款进行调整的权利。';
+    $view.innerHTML = '<h2 class="display" style="margin:0 0 12px">' + title + '</h2>' +
+      '<div class="card"><div class="agree-text">' + h(body).replace(/\n/g, '<br>') + '</div></div>' +
+      '<button class="btn" style="width:100%;margin-top:6px" id="agBack">返回</button>';
+    document.getElementById('agBack').addEventListener('click', function () { go('me'); });
+  }
+
+  function screenFeedback() {
+    $view.innerHTML = '<h2 class="display" style="margin:0 0 12px">意见反馈</h2>' +
+      '<div class="card"><textarea class="input" id="fbText" placeholder="说说你的建议或遇到的问题…" style="height:120px;resize:vertical"></textarea>' +
+      '<input class="input" id="fbContact" placeholder="联系方式（选填）" style="margin-top:10px">' +
+      '<button class="btn btn--primary" id="fbSend" style="width:100%;margin-top:12px">提交反馈</button></div>' +
+      '<div class="muted3" style="font-size:11px;margin-top:10px">感谢你的反馈，我们会认真对待每一条建议。</div>';
+    document.getElementById('fbSend').addEventListener('click', function () {
+      var v = document.getElementById('fbText').value.trim();
+      if (!v) { toast('请先填写反馈内容'); return; }
+      QFStore.setAcct('feedback', (QFStore.acct('feedback', []) || []).concat([{ text: v, contact: document.getElementById('fbContact').value.trim(), at: Date.now() }]));
+      document.getElementById('fbText').value = '';
+      document.getElementById('fbContact').value = '';
+      toast('已提交，感谢反馈！');
+    });
+  }
+
+  // ===== 待办全完成 → 换一批（登录专属，AI）=====
+  function replaceTasks(todos) {
+    var cur = {};
+    D.getTasks().forEach(function (t) { cur[t.title] = true; });
+    var fresh = todos.filter(function (t) { return t && t.title && !cur[t.title]; });
+    var use = fresh.length ? fresh : todos;
+    var list = use.map(function (t, i) {
+      return { id: D.uid(), title: String(t.title).slice(0, 60), durationMin: t.durationMin || 25, status: 'todo', difficulty: t.difficulty || 'medium', order: i, createdAt: Date.now() };
+    });
+    D.saveTasks(list);
+    toast('已更新 ' + list.length + ' 个待办');
+    go('today');
+  }
+  function localSuggest() {
+    var GENERIC = [
+      { title: '整理今日笔记', durationMin: 25, difficulty: 'easy' },
+      { title: '复习昨天学的内容', durationMin: 25, difficulty: 'medium' },
+      { title: '阅读 30 页书', durationMin: 45, difficulty: 'medium' },
+      { title: '背 50 个单词', durationMin: 25, difficulty: 'easy' },
+      { title: '完成一套练习题', durationMin: 60, difficulty: 'hard' },
+      { title: '写一份学习小结', durationMin: 25, difficulty: 'medium' },
+    ];
+    var cur = {}, seen = {};
+    D.getTasks().forEach(function (t) { cur[t.title] = true; });
+    var cand = (D.taskHistory() || []).concat(GENERIC).filter(function (t) {
+      if (!t || !t.title || cur[t.title] || seen[t.title]) return false; seen[t.title] = true; return true;
+    });
+    for (var i = cand.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var tmp = cand[i]; cand[i] = cand[j]; cand[j] = tmp; }
+    return cand.slice(0, 3);
+  }
+  function regenerateTodos() {
+    if (!isLogged()) { toast('登录后可自动创建待办'); return; }
+    var memory = QFStore.acct('aiChat', []) || [];
+    var msgs = memory.filter(function (m) { return m && m.content; }).slice(-10).map(function (m) { return { role: m.role === 'user' ? 'user' : 'assistant', content: m.content }; });
+    msgs.push({ role: 'user', content: '我的待办都完成了，帮我制定一批新的今日待办（尽量和之前不重复），2-6 条即可。' });
+    var ctx = { nickname: auth.getNickname(), todayFocusMinutes: D.todayFocusMinutes(), streak: D.computeStreak(), pomodoro: D.totalPomodoro() };
+    toast('正在生成…');
+    api.call('ai.chat', { messages: msgs, wantPlan: true, context: ctx, platform: 'web' })
+      .then(function (data) { var t = (data && data.todos) || []; replaceTasks(t.length ? t : localSuggest()); })
+      .catch(function () { replaceTasks(localSuggest()); });
+  }
+  function maybeTodoRefresh() {
+    if (!isLogged()) return;
+    var tasks = D.getTasks();
+    if (!tasks.length || !tasks.every(function (t) { return t.status === 'done'; })) return;
+    var today = D.today();
+    if (QFStore.acct('todoRefreshAsked', '') === today) return;
+    QFStore.setAcct('todoRefreshAsked', today);
+    var panel = openModal('<div class="modal__title" style="text-align:center">今日待办已完成 🎉</div>' +
+      '<div class="muted3" style="font-size:12.5px;text-align:center;margin-top:8px">待办都完成啦，根据你的习惯换一批新的待办？</div>' +
+      '<div class="modal__actions"><button class="btn" id="trNo">先不用</button><button class="btn btn--primary" id="trYes">换一批</button></div>');
+    panel.querySelector('#trNo').addEventListener('click', closeModal);
+    panel.querySelector('#trYes').addEventListener('click', function () { closeModal(); regenerateTodos(); });
   }
 
   // ================= 自习室（单房间详情，对齐鸿蒙端）=================
@@ -784,6 +1179,7 @@
     var focusing = order.filter(function (m) { return m.focusing === 1; }).length;
     var myRank = 0;
     order.forEach(function (m, i) { if (m.user_id === uid) myRank = i + 1; });
+    if (myRank === 1) D.recordChampion();
     var joinCode = r.join_code || r.id;
 
     document.getElementById('srBody').innerHTML =
@@ -1017,6 +1413,9 @@
     ai: screenAi,
     me: screenMe,
     studyroom: screenStudyroom,
+    about: screenAbout,
+    agreement: screenAgreement,
+    feedback: screenFeedback,
   };
   var NAV = ['today', 'studyroom', 'timeline', 'data', 'me'];
   var NAV_LABEL = { today: '今日', studyroom: '自习室', timeline: '时间轴', data: '数据', me: '我的' };
@@ -1039,9 +1438,11 @@
     if (isLogged()) { b.textContent = '已登录 · 账号管理'; b.classList.add('is-in'); }
     else { b.textContent = '登录 / 注册'; b.classList.remove('is-in'); }
   }
-  function paintThemeDots() {
+  // 主题选中态：同时覆盖侧栏圆点(#themeDots)与「我的」页主题按钮(#themeRow)，
+  // 这样任一处切换，两处高亮都保持一致。
+  function paintThemeUI() {
     var cur = D.getTheme();
-    document.querySelectorAll('#themeDots [data-th]').forEach(function (n) {
+    document.querySelectorAll('[data-th]').forEach(function (n) {
       n.classList.toggle('is-on', n.dataset.th === cur);
     });
   }
@@ -1051,7 +1452,7 @@
     var fn = ROUTES[name] || ROUTES.today;
     renderShellNav();
     refreshUserChip();
-    paintThemeDots();
+    paintThemeUI();
     fn();
   }
 
@@ -1075,10 +1476,29 @@
   var themeDots = document.getElementById('themeDots');
   if (themeDots) themeDots.addEventListener('click', function (e) {
     var n = e.target.closest('[data-th]'); if (!n) return;
-    D.setTheme(n.dataset.th); paintThemeDots();
+    D.setTheme(n.dataset.th); paintThemeUI();
   });
   var userChip = document.getElementById('userChip');
   if (userChip) userChip.addEventListener('click', function () { location.href = 'login.html'; });
+
+  // 切走再回来时强制拉一次云端：期间别的端（小程序 / 鸿蒙）可能刚改过资料或待办，
+  // 光靠「切换路由时拉取」是不够的（停在「我的」页不动就永远看不到）。
+  // 正在输入或开着弹窗时跳过，免得把用户填到一半的内容刷掉。
+  var lastReturnPull = 0;
+  function pullOnReturn() {
+    if (!D.cloudPull) return;
+    if ($modal && $modal.innerHTML.trim() !== '') return;
+    var ae = document.activeElement;
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
+    var now = Date.now();
+    if (now - lastReturnPull < 3000) return;
+    lastReturnPull = now;
+    D.cloudPull(true).then(function (pulled) { if (pulled) renderRoute(); });
+  }
+  window.addEventListener('focus', pullOnReturn);
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') pullOnReturn();
+  });
 
   window.addEventListener('hashchange', route);
   route();

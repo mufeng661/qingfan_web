@@ -77,8 +77,22 @@
     try { return localStorage.getItem(NICK_KEY) || ''; } catch (e) { return ''; }
   }
 
+  // 只更新会话用户里的部分字段（改昵称后不能让登录态里的旧昵称把新值盖回去）
+  function patchUser(patch) {
+    var u = getUser();
+    if (!u) return null;
+    var next = {};
+    for (var k in u) { if (Object.prototype.hasOwnProperty.call(u, k)) next[k] = u[k]; }
+    for (var j in patch) { if (Object.prototype.hasOwnProperty.call(patch, j)) next[j] = patch[j]; }
+    try { localStorage.setItem(USER_KEY, JSON.stringify(next)); } catch (e) { /* ignore */ }
+    return next;
+  }
+
   function setNickname(name) {
-    try { localStorage.setItem(NICK_KEY, String(name || '').slice(0, 20)); } catch (e) { /* ignore */ }
+    var n = String(name || '').slice(0, 20);
+    try { localStorage.setItem(NICK_KEY, n); } catch (e) { /* ignore */ }
+    // getNickname() 会优先读会话用户，所以这里必须一起改，否则登录用户改完昵称界面不变
+    patchUser({ nickname: n });
   }
 
   window.QingfanAuth = {
