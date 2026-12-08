@@ -1,6 +1,6 @@
-﻿// 登录 / 注册（邮箱验证码，对齐鸿蒙端 Login.ets）
-// - 发送：auth.email.sendCode（云函数生成并存验证码，并通过 SMTP 发到邮箱）
-// - 校验：auth.email.verify（云端严格匹配验证码；未注册邮箱自动创建账号）
+﻿// 登录（邮箱 + 密码，对齐鸿蒙端 Login.ets）
+// - 登录：auth.email.login（云端校验密码）
+// - 注册：跳转 register.html（验证码 + 密码 + 昵称）
 // 成功后保存 token 与用户信息，跳回首页（app.html）。
 (function () {
   'use strict';
@@ -15,9 +15,7 @@
     logoutBtn: document.getElementById('logoutBtn'),
     authPanel: document.getElementById('authPanel'),
     email: document.getElementById('email'),
-    code: document.getElementById('code'),
-    nickname: document.getElementById('nickname'),
-    sendCode: document.getElementById('sendCode'),
+    password: document.getElementById('password'),
     doLogin: document.getElementById('doLogin'),
     agree: document.getElementById('agree'),
     docMask: document.getElementById('docMask'),
@@ -70,62 +68,21 @@
     setTimeout(function () { location.href = 'app.html'; }, 400);
   }
 
-  var timer = null;
-  function startCountdown() {
-    var left = 60;
-    el.sendCode.disabled = true;
-    el.sendCode.textContent = left + 's';
-    timer = setInterval(function () {
-      left -= 1;
-      if (left <= 0) {
-        clearInterval(timer);
-        timer = null;
-        el.sendCode.disabled = false;
-        el.sendCode.textContent = '获取验证码';
-      } else {
-        el.sendCode.textContent = left + 's';
-      }
-    }, 1000);
-  }
-
-  function sendCode() {
-    if (el.sendCode.disabled) return;
-    if (!isEmail(el.email.value)) { api.toast('请输入正确的邮箱地址'); el.email.focus(); return; }
-    el.sendCode.disabled = true;
-    el.sendCode.textContent = '发送中…';
-    api.call('auth.email.sendCode', { email: el.email.value.trim() })
-      .then(function (data) {
-        startCountdown();
-        if (data && data.dev && data.code) {
-          el.code.value = data.code;
-          api.toast('验证码已发送（开发模式已自动填入）');
-        } else {
-          api.toast('验证码已发送到邮箱，请查收');
-        }
-      })
-      .catch(function (err) {
-        el.sendCode.disabled = false;
-        el.sendCode.textContent = '获取验证码';
-        api.toast(err.message || '发送失败');
-      });
-  }
-
   function doLogin() {
     if (!checkAgree()) return;
     if (!isEmail(el.email.value)) { api.toast('请输入正确的邮箱地址'); el.email.focus(); return; }
-    var code = (el.code.value || '').trim();
-    if (!/^\d{6}$/.test(code)) { api.toast('请输入 6 位验证码'); el.code.focus(); return; }
+    var pwd = String(el.password.value || '');
+    if (pwd.length < 6) { api.toast('请输入密码（至少 6 位）'); el.password.focus(); return; }
     el.doLogin.disabled = true;
     el.doLogin.textContent = '登录中…';
-    api.call('auth.email.verify', {
+    api.call('auth.email.login', {
       email: el.email.value.trim(),
-      code: code,
-      username: (el.nickname.value || '').trim()
+      password: pwd
     })
       .then(afterAuth)
       .catch(function (err) {
         el.doLogin.disabled = false;
-        el.doLogin.textContent = '登录 / 注册';
+        el.doLogin.textContent = '登录';
         api.toast(err.message || '登录失败');
       });
   }
@@ -138,7 +95,6 @@
   }
 
   el.back.addEventListener('click', function () { location.href = 'app.html'; });
-  el.sendCode.addEventListener('click', sendCode);
   el.doLogin.addEventListener('click', doLogin);
   el.logoutBtn.addEventListener('click', doLogout);
   document.querySelectorAll('[data-doc]').forEach(function (n) {
@@ -146,7 +102,7 @@
   });
   el.docClose.addEventListener('click', closeDoc);
   el.docMask.addEventListener('click', function (e) { if (e.target === el.docMask) closeDoc(); });
-  [el.email, el.code, el.nickname].forEach(function (n) {
+  [el.email, el.password].forEach(function (n) {
     n.addEventListener('keydown', function (e) { if (e.key === 'Enter') doLogin(); });
   });
 
