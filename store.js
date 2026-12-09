@@ -9,7 +9,7 @@
 
   var THEMES = {
     green: { name: '青番绿', desc: '清新自然' },
-    dark: { name: '深夜墨', desc: '沉浸专注' },
+    dark: { name: '薄暮紫', desc: '温柔暮色' },
     dawn: { name: '晨光暖', desc: '温暖明亮' },
     ocean: { name: '静谧蓝', desc: '冷静理性' },
   };
@@ -110,7 +110,7 @@
       if (!d) return false;
       if (Array.isArray(d.tasks)) Store.setAcct('tasks', d.tasks);
       if (Array.isArray(d.records)) Store.setAcct('records', d.records);
-      if (d.stats && typeof d.stats === 'object') Store.setAcct('stats', d.stats);
+      if (d.stats && typeof d.stats === 'object') Store.setAcct('stats', mergeStats(Store.acct('stats', {}), d.stats));
       if (d.profile && typeof d.profile === 'object' && Object.keys(d.profile).length) {
         var local = Store.acct('profile', {}) || {};
         var remote = Object.assign({}, d.profile);
@@ -292,6 +292,29 @@
     push('data.saveStats', { stats: stats });
   }
   function getStats() { return Store.acct('stats', {}); }
+
+  // 统计合并：本地与云端取较大值，避免拉取覆盖掉刚记录、尚未同步的数据（如打断原因）
+  function mergeStats(local, remote) {
+    var a = local && typeof local === 'object' ? local : {};
+    var b = remote && typeof remote === 'object' ? remote : {};
+    var out = {}, keys = {};
+    Object.keys(a).forEach(function (k) { keys[k] = true; });
+    Object.keys(b).forEach(function (k) { keys[k] = true; });
+    Object.keys(keys).forEach(function (k) {
+      var x = a[k] || {}, y = b[k] || {}, ic = {};
+      [x.interruptCounts || {}, y.interruptCounts || {}].forEach(function (src) {
+        Object.keys(src).forEach(function (r) { ic[r] = Math.max(ic[r] || 0, src[r] || 0); });
+      });
+      out[k] = {
+        date: k,
+        focusMinutes: Math.max(x.focusMinutes || 0, y.focusMinutes || 0),
+        pomodoroCount: Math.max(x.pomodoroCount || 0, y.pomodoroCount || 0),
+        doneTaskCount: Math.max(x.doneTaskCount || 0, y.doneTaskCount || 0),
+        interruptCounts: ic,
+      };
+    });
+    return out;
+  }
   function bumpDoneTask() {
     var stats = Store.acct('stats', {});
     var d = today();
